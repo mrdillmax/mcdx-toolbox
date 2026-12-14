@@ -152,14 +152,24 @@ SUPERSPACE = ('<Ptc.Controls.Text:SuperscriptRun style="Normal" FontSize="24" '
 
 
 def para(align, size, bold, text, indent=False, sup=True, margin=None, ti=None):
+    """REM_KP-exact paragraph shape.
+
+    REM_KP body paragraphs are bare: <Paragraph TextAlignment="Justify"
+    TextIndent="44"><Run ...>text</Run>SUP</Paragraph>. Our v6 PDF export
+    rendered prose flush-left despite TextIndent="44" being present; the
+    surplus Paragraph attrs (FontSize, NumberSubstitution, Margin="0,0,0,0")
+    are the suspects, so they are gone. Run carries FontSize only when it
+    differs from the FlowDocument default (18.667 px = 14 pt), like REM_KP.
+    Margin is emitted only when a caller sets it (title author block).
+    """
     t_i = ti if ti is not None else ('44' if indent else '0')
-    mg = margin if margin is not None else '0,0,0,0'
     b = ' FontWeight="Bold"' if bold else ''
+    fs = '' if size == '18.6666666666667' else f' FontSize="{size}"'
+    mg = f' Margin="{margin}"' if margin else ''
     t = escape(text)
     s = SUPERSPACE if sup else ''
-    return (f'<Paragraph TextAlignment="{align}" NumberSubstitution.CultureSource="User" '
-            f'FontSize="16" TextIndent="{t_i}" Margin="{mg}">'
-            f'<Run style="Normal" FontSize="{size}"{b} TextDecorations="" '
+    return (f'<Paragraph TextAlignment="{align}"{mg} TextIndent="{t_i}">'
+            f'<Run style="Normal"{fs}{b} TextDecorations="" '
             f'Background="#00FFFFFF">{t}</Run>{s}</Paragraph>')
 
 
@@ -258,7 +268,9 @@ class Pkg:
         h = auto_h(math_xml, height)
         self._guard(h)
         t = self.top
-        self.top = t + h + 12
+        # tight rhythm: gap 6 (was 12) so formula lines sit closer to the
+        # 1.5 text rhythm instead of floating as isolated islands (v6 PDF).
+        self.top = t + h + 6
         return self._emit_formula(math_xml, t, left, width, height)
 
     def _emit_formula(self, math_xml, t, left, width=600, height=44, caret=0):
@@ -349,7 +361,7 @@ class Pkg:
             for j, math_xml in enumerate(group):
                 self._emit_formula(math_xml, t, j * cw,
                                    width=int(cw) - 10, height=rh)
-            self.top = t + rh + 12
+            self.top = t + rh + 6
         return len(math_list)
 
     def page_break(self, offset=18.89763779527559, page_h=971.5):
