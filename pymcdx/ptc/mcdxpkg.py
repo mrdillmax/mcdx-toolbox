@@ -255,17 +255,72 @@ class Pkg:
         """Move the layout cursor to the top of the next page (+offset margin)."""
         self.top = page_h + offset
 
-    def add_wptable(self, rows, col_widths=None, align='Center', row_h=26.5,
-                    gap=16, left=0, margin='24.4,0,0,0'):
+    def add_flow(self, paras):
+        """Emit a mixed prose+table paragraph list.
+
+        Prose paragraphs go through add_text; each consecutive run of
+        tab-separated rows (the old TABLEROW format) becomes one add_wptable:
+        first row of the run is the header (bold), column widths follow the
+        max cell length per column, font size is taken from the row's Run.
+        """
+        buf, tbuf = [], []
+
+        def flush_prose():
+            nonlocal buf
+            if buf:
+                self.add_text(buf)
+                buf = []
+
+        def flush_table():
+            nonlocal tbuf
+            if not tbuf:
+                return
+            rows = []
+            for i, pstr in enumerate(tbuf):
+                txt = re.sub(r'<[^>]+>', '', pstr).replace('&amp;', '&')
+                rows.append(([c.strip() for c in txt.split('\t')], i == 0))
+            size = 18.6666666666667
+            mf = re.search(r'<Run[^>]*FontSize="([0-9.]+)"', tbuf[0])
+            if mf and float(mf.group(1)) < 15:
+                size = float(mf.group(1))
+            ncols = max(len(r[0]) for r in rows)
+            maxlen = [max(len(r[0][c]) for r in rows if len(r[0]) > c)
+                      for c in range(ncols)]
+            tot = sum(maxlen) or 1
+            widths = [600.0 * l / tot for l in maxlen]
+            s = 600.0 / sum(widths)
+            widths = [w * s for w in widths]
+            cell_rows = [[({'t': c, 'b': hdr}) if hdr else c for c in cells]
+                         for cells, hdr in rows]
+            self.add_wptable(cell_rows, col_widths=widths, size=size)
+            tbuf = []
+
+        for pstr in paras:
+            if '\t' in re.sub(r'<[^>]+>', '', pstr):
+                tbuf.append(pstr)
+            else:
+                flush_table()
+                buf.append(pstr)
+        flush_table()
+        flush_prose()
+
+    def add_wptable(self, rows, col_widths=None, align='Center', row_h=None,
+                    gap=16, left=0, margin='24.4,0,0,0',
+                    size=18.6666666666667):
         """Word-like table: WPF <Table> inside the text FlowDocument (REM_KP style).
 
         rows: list of rows; each row a list of cells; cell = str or
         dict(t=..., b=True/italic i=True). Cells only DISPLAY values (static),
         exactly like the tables in REM_KP / the KP ODT document.
+        size: run font size in px (18.667 = 14 pt; 11.33 = 8.5 pt for dense
+        tables). row_h: row height in units (estimated from size when None).
         """
         ncols = max(len(r) for r in rows)
         if col_widths is None:
             col_widths = [600.0 / ncols] * ncols
+        if row_h is None:
+            row_h = 26.5 if size >= 14 else size * 1.55 + 4
+        psize = f'{size * 0.7857142857142857:.13f}'
 
         def cell_xml(c):
             if isinstance(c, dict):
@@ -276,9 +331,9 @@ class Pkg:
                 t, b, it = str(c), '', ''
             return ('<TableCell Padding="3.67,0,3.67,0" BorderThickness="1,1,1,1" '
                     'BorderBrush="#FF000000" Background="#FFFFFFFF">'
-                    f'<Paragraph TextAlignment="{align}" FontSize="14.666666666666666" '
+                    f'<Paragraph TextAlignment="{align}" FontSize="{psize}" '
                     f'Margin="0,0,0,0">'
-                    f'<Run style="Normal"{b}{it} FontSize="18.666666666666664">'
+                    f'<Run style="Normal"{b}{it} FontSize="{size}">'
                     f'{escape(t)}</Run></Paragraph></TableCell>')
 
         cols_xml = ''.join(f'<TableColumn Width="{w}" />' for w in col_widths)
