@@ -1,0 +1,395 @@
+# -*- coding: utf-8 -*-
+"""MCDX package builder v2: skeleton-based, nested math regions, draft units, title."""
+import zipfile, uuid, io, struct, math as m, re
+from xml.sax.saxutils import escape
+
+MATH_NS = 'http://schemas.mathsoft.com/math50'
+WS_NS = 'http://schemas.mathsoft.com/worksheet50'
+SPAN = ('<Span xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" '
+        'xmlns:pw="clr-namespace:Ptc.Wpf;assembly=Ptc.Core">')
+
+
+def vid(name, sub=None):
+    if sub:
+        return (f'<ml:id labels="VARIABLE" xml:space="preserve">{SPAN}{name}'
+                f'<pw:Subscript>{sub}</pw:Subscript></Span></ml:id>')
+    return f'<ml:id labels="VARIABLE" xml:space="preserve">{name}</ml:id>'
+
+
+def uid(u):
+    return f'<ml:id labels="UNIT" xml:space="preserve">{u}</ml:id>'
+
+
+def real(x):
+    return f'<ml:real>{x}</ml:real>'
+
+
+def scale(num, unit):
+    return f'<ml:apply><ml:scale />{real(num)}{uid(unit)}</ml:apply>'
+
+
+def _b(name, a, b):
+    return f'<ml:apply><ml:{name} />{a}{b}</ml:apply>'
+
+
+def mult(*a):
+    o = a[0]
+    for x in a[1:]:
+        o = _b('mult', o, x)
+    return o
+
+
+def plus(*a):
+    o = a[0]
+    for x in a[1:]:
+        o = _b('plus', o, x)
+    return o
+
+
+def minus(a, b):
+    return _b('minus', a, b)
+
+
+def div(a, b):
+    return _b('div', a, b)
+
+
+def neg(a):
+    return f'<ml:apply><ml:neg />{a}</ml:apply>'
+
+
+def pow(a, b):
+    return _b('pow', a, b)
+
+
+def parens(a):
+    return f'<ml:parens>{a}</ml:parens>'
+
+
+def absval(a):
+    return f'<ml:apply><ml:absval />{a}</ml:apply>'
+
+
+def fn(name, *a):
+    return (f'<ml:apply><ml:id labels="FUNCTION" label-is-contextual="true" '
+            f'xml:space="preserve">{name}</ml:id>' + ''.join(a) + '</ml:apply>')
+
+
+def unitexpr(*a):
+    return mult(*a)
+
+
+def matrix(rows, cols, cells):
+    """cells: row-major list of ml element strings, len == rows*cols."""
+    assert len(cells) == rows * cols, f'matrix {rows}x{cols} needs {rows*cols} cells'
+    return (f'<ml:matrix rows="{rows}" cols="{cols}">' + ''.join(cells)
+            + '</ml:matrix>')
+
+
+def real_matrix(rows, cols, nums):
+    return matrix(rows, cols, [real(str(x)) for x in nums])
+
+
+MATRIX_FORMAT = ('<resultFormat><matrix size="{r},12" offset="0,0" show-indices="false" '
+                 'expand-nested-arrays="false" /></resultFormat>')
+
+
+RESULT_FORMAT = ('<resultFormat><matrix size="12,12" offset="0,0" show-indices="false" '
+                 'expand-nested-arrays="false" /></resultFormat>')
+RESULT_FORMAT_GENERAL = ('<resultFormat><general precision="3" show-trailing-zeros="false" '
+                         'radix="dec" zero-threshold="15" imaginary-value="j" '
+                         'exponential-threshold="4" complex-threshold="10" /></resultFormat>')
+
+
+def define(lhs, rhs, result_format=RESULT_FORMAT):
+    return (f'<math resultRef="{{RR}}"><ml:define>{lhs}{rhs}</ml:define>{result_format}</math>')
+
+
+def evaldef(lhs, expr, override=None, result_format=RESULT_FORMAT_GENERAL):
+    ovr = override if override is not None else '<ml:placeholder />'
+    if not ovr.startswith('<'):
+        ovr = uid(ovr)
+    return (f'<math resultRef="{{RR}}"><ml:define>{lhs}<ml:eval>{expr}'
+            f'<ml:unitOverride>{ovr}</ml:unitOverride></ml:eval></ml:define>'
+            f'{result_format}</math>')
+
+
+def evalonly(expr, override=None, result_format=RESULT_FORMAT_GENERAL):
+    ovr = override if override is not None else '<ml:placeholder />'
+    if not ovr.startswith('<'):
+        ovr = uid(ovr)
+    return (f'<math resultRef="{{RR}}"><ml:eval>{expr}'
+            f'<ml:unitOverride>{ovr}</ml:unitOverride></ml:eval>{result_format}</math>')
+
+
+# ---------------------------------------------------------------- XAML text
+SECTION_ATTRS = (
+    'xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" '
+    'xml:space="preserve" TextAlignment="Left" LineHeight="Auto" '
+    'IsHyphenationEnabled="False" xml:lang="uk-ua" FlowDirection="LeftToRight" '
+    'NumberSubstitution.CultureSource="Text" NumberSubstitution.Substitution="AsCulture" '
+    'FontFamily="Times New Roman" FontStyle="Normal" FontWeight="Normal" '
+    'FontStretch="Normal" FontSize="18.6666666666667" Foreground="#FF000000" '
+    'Typography.StandardLigatures="True" Typography.ContextualLigatures="True" '
+    'Typography.DiscretionaryLigatures="False" Typography.HistoricalLigatures="False" '
+    'Typography.AnnotationAlternates="0" Typography.ContextualAlternates="True" '
+    'Typography.HistoricalForms="False" Typography.Kerning="True" '
+    'Typography.CapitalSpacing="False" Typography.CaseSensitiveForms="False" '
+    + ' '.join(f'Typography.StylisticSet{i}="False"' for i in range(1, 21)) + ' '
+    'Typography.Fraction="Normal" Typography.SlashedZero="False" '
+    'Typography.MathematicalGreek="False" Typography.EastAsianExpertForms="False" '
+    'Typography.Variants="Normal" Typography.Capitals="Normal" '
+    'Typography.NumeralStyle="Normal" Typography.NumeralAlignment="Normal" '
+    'Typography.EastAsianWidths="Normal" Typography.EastAsianLanguage="Normal" '
+    'Typography.StandardSwashes="0" Typography.ContextualSwashes="0" '
+    'Typography.StylisticAlternates="0"')
+
+SUPERSPACE = ('<Ptc.Controls.Text:SuperscriptRun style="Normal" FontSize="24" '
+              'Typography.Variants="Superscript" BaselineAlignment="Superscript" '
+              'Background="#00FFFFFF" StyleKey="Normal" '
+              'xmlns:Ptc.Controls.Text="clr-namespace:Ptc.Controls.Text;'
+              'assembly=Ptc.Controls.Core"> </Ptc.Controls.Text:SuperscriptRun>')
+
+
+def para(align, size, bold, text, indent=False, sup=True, margin=None, ti=None):
+    t_i = ti if ti is not None else ('44' if indent else '0')
+    mg = margin if margin is not None else '0,0,0,0'
+    b = ' FontWeight="Bold"' if bold else ''
+    t = escape(text)
+    s = SUPERSPACE if sup else ''
+    return (f'<Paragraph TextAlignment="{align}" NumberSubstitution.CultureSource="User" '
+            f'FontSize="16" TextIndent="{t_i}" Margin="{mg}">'
+            f'<Run style="Normal" FontSize="{size}"{b} TextDecorations="" '
+            f'Background="#00FFFFFF">{t}</Run>{s}</Paragraph>')
+
+
+def xaml_document(paras):
+    parts = [f'<Section {SECTION_ATTRS}>']
+    for p in paras:
+        parts.append(p)
+    parts.append('</Section>')
+    return '<?xml version="1.0" encoding="utf-8"?>' + ''.join(parts)
+
+
+PKG_RELS = ('<?xml version="1.0" encoding="utf-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Type="http://schemas.microsoft.com/wpf/2005/10/xaml/entry" '
+            'Target="/Xaml/Document.xaml" Id="R{rid}" /></Relationships>')
+PKG_CT = ('<?xml version="1.0" encoding="utf-8"?>'
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+          '<Default Extension="xaml" ContentType="application/vnd.ms-wpf.xaml+xml" />'
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" />'
+          '</Types>')
+
+
+def rid():
+    return 'R' + uuid.uuid4().hex[:16]
+
+
+def para_h(size, text, indent=False):
+    size = float(size)
+    line = size * 4.0 / 3.0 + 3.0
+    if not text:
+        return line
+    cpl = max(20.0, 640.0 / (size * 0.5))
+    return max(1, m.ceil(len(text) / cpl)) * line
+
+
+class Pkg:
+    def __init__(self):
+        self.regions = []
+        self.rels = []
+        self.xaml = {}
+        self.next_id = 0
+        self.next_ref = 0
+        self.top = 18.89763779527559
+
+    def add_text(self, paras, width=680, height=None, left=0, indent=None):
+        # paras: list of XAML paragraph strings; estimate height from visible text
+        hs = []
+        for p in paras:
+            txt = re.sub(r'<[^>]+>', '', p)
+            mfs = re.search(r'FontSize="([0-9.]+)"', p)
+            size = float(mfs.group(1)) if mfs else 18.6666666666667
+            mti = re.search(r'TextIndent="([0-9.]+)"', p)
+            indent_here = mti and mti.group(1) != '0'
+            hs.append(para_h(size, txt, indent_here))
+        h = height if height is not None else sum(hs) + 10
+        i = rid()
+        fd = f'FlowDocument{len(self.xaml)}.XamlPackage'
+        self.xaml[fd] = xaml_document(paras)
+        self.rels.append(f'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/flowDocument" Target="/mathcad/xaml/{fd}" Id="{i}" />')
+        t = self.top
+        self.top += h + 3.66
+        self.regions.append(f'<region region-id="{self.next_id}" width="{width}" actualWidth="{width}" actualHeight="{h}" top="{t}" left="{left}"><text item-idref="{i}"><FlowDocument FontFamily="Times New Roman" FontStyle="Normal" FontWeight="Normal" FontSize="18.6666666666667" Foreground="#FF000000" Background="#00FFFFFF" TextAlignment="Left" xml:lang="uk-ua" Typography.Variants="Normal" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" /></text></region>')
+        self.next_id += 1
+        return self.next_id - 1
+
+    def add_formula_line(self, math_xml, width=600, height=44, left=0):
+        """Text region with nested math region at caret 0 (like REM_KP).
+
+        Schema: <region><text><FlowDocument/><regions><region>math</region></regions></text></region>
+        Nested math regions in REM_KP have NO resultFormat (1134/1175) — strip it.
+        """
+        i = rid()
+        fd = f'FlowDocument{len(self.xaml)}.XamlPackage'
+        self.xaml[fd] = xaml_document([para('Left', '18.6666666666667', False, ' ', sup=False)])
+        self.rels.append(f'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/flowDocument" Target="/mathcad/xaml/{fd}" Id="{i}" />')
+        ref = self.next_ref
+        self.next_ref += 1
+        math = math_xml.replace('{RR}', str(ref))
+        math = re.sub(r'<resultFormat>.*?</resultFormat>', '', math, flags=re.S)
+        t = self.top
+        self.top += height + 12
+        self.regions.append(
+            f'<region region-id="{self.next_id}" width="{width}" actualWidth="{width}" actualHeight="{height}" top="{t}" left="{left}">'
+            f'<text item-idref="{i}">'
+            f'<FlowDocument FontFamily="Times New Roman" FontStyle="Normal" FontWeight="Normal" FontSize="18.6666666666667" Foreground="#FF000000" Background="#00FFFFFF" TextAlignment="Left" xml:lang="uk-ua" Typography.Variants="Normal" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" />'
+            f'<regions><region region-id="{self.next_id + 1}" actualWidth="{width - 40}" actualHeight="{height - 14}" text-caret-position="0">'
+            f'{math}</region></regions>'
+            f'</text></region>')
+        self.next_id += 2
+        return self.next_id - 2
+
+    def page_break(self, offset=18.89763779527559, page_h=971.5):
+        """Move the layout cursor to the top of the next page (+offset margin)."""
+        self.top = page_h + offset
+
+    def add_wptable(self, rows, col_widths=None, align='Center', row_h=26.5,
+                    gap=16, left=0, margin='24.4,0,0,0'):
+        """Word-like table: WPF <Table> inside the text FlowDocument (REM_KP style).
+
+        rows: list of rows; each row a list of cells; cell = str or
+        dict(t=..., b=True/italic i=True). Cells only DISPLAY values (static),
+        exactly like the tables in REM_KP / the KP ODT document.
+        """
+        ncols = max(len(r) for r in rows)
+        if col_widths is None:
+            col_widths = [600.0 / ncols] * ncols
+
+        def cell_xml(c):
+            if isinstance(c, dict):
+                t = str(c.get('t', ''))
+                b = ' FontWeight="Bold"' if c.get('b') else ''
+                it = ' FontStyle="Italic"' if c.get('i') else ''
+            else:
+                t, b, it = str(c), '', ''
+            return ('<TableCell Padding="3.67,0,3.67,0" BorderThickness="1,1,1,1" '
+                    'BorderBrush="#FF000000" Background="#FFFFFFFF">'
+                    f'<Paragraph TextAlignment="{align}" FontSize="14.666666666666666" '
+                    f'Margin="0,0,0,0">'
+                    f'<Run style="Normal"{b}{it} FontSize="18.666666666666664">'
+                    f'{escape(t)}</Run></Paragraph></TableCell>')
+
+        cols_xml = ''.join(f'<TableColumn Width="{w}" />' for w in col_widths)
+        rows_xml = ''.join('<TableRow>' + ''.join(cell_xml(c) for c in r) + '</TableRow>'
+                           for r in rows)
+        table = (f'<Table CellSpacing="0" Margin="{margin}"><Table.Columns>'
+                 f'{cols_xml}</Table.Columns><TableRowGroup>{rows_xml}'
+                 f'</TableRowGroup></Table>')
+        i = rid()
+        fd = f'FlowDocument{len(self.xaml)}.XamlPackage'
+        self.xaml[fd] = xaml_document([table])
+        self.rels.append(f'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/flowDocument" Target="/mathcad/xaml/{fd}" Id="{i}" />')
+        h = len(rows) * row_h + 10
+        t = self.top
+        self.top += h + gap
+        self.regions.append(
+            f'<region region-id="{self.next_id}" width="680" actualWidth="680" '
+            f'actualHeight="{h}" top="{t}" left="{left}">'
+            f'<text item-idref="{i}">'
+            f'<FlowDocument FontFamily="Times New Roman" FontStyle="Normal" FontWeight="Normal" FontSize="18.6666666666667" Foreground="#FF000000" Background="#00FFFFFF" TextAlignment="Left" xml:lang="uk-ua" Typography.Variants="Normal" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" />'
+            f'</text></region>')
+        self.next_id += 1
+        return self.next_id - 1
+
+    def add_matrix(self, rows, cols, cells, name=None, left=0, cell_h=26, gap=14):
+        """Standalone math region showing an R×C matrix (for calculation tables).
+
+        cells: row-major list of ml element strings. name: optional VARIABLE id for
+        `name := matrix`; omit for a pure display (eval).
+        """
+        m = matrix(rows, cols, cells)
+        ref = self.next_ref
+        self.next_ref += 1
+        rf = MATRIX_FORMAT.format(r=rows)
+        if name is not None:
+            body = f'<ml:define>{name}{m}</ml:define>{rf}'
+        else:
+            body = (f'<ml:eval>{m}<ml:unitOverride><ml:placeholder /></ml:unitOverride>'
+                    f'</ml:eval>{rf}')
+        h = rows * cell_h + 12
+        w = cols * 95 + 60
+        t = self.top
+        self.top += h + gap
+        self.regions.append(
+            f'<region region-id="{self.next_id}" width="{w}" actualWidth="{w}" '
+            f'actualHeight="{h}" top="{t}" left="{left}">'
+            f'<math resultRef="{ref}">{body}</math></region>')
+        self.next_id += 1
+        return self.next_id - 1
+
+    def add_spectable(self, columns, left=0, col_w=98, row_h=42, gap=16):
+        """Real Mathcad table: <region show-border><spec-table>…</spec-table></region>.
+
+        columns: list of (header, values, unit_or_None). Each column becomes a define
+        `header := [values]·unit` (a column vector), exactly as in SAM_№_3/4.mcdx.
+        values are row-major plain numbers for that column.
+        """
+        from xml.sax.saxutils import escape as _esc
+        rows = max(len(v) for _, v, _ in columns)
+        col_xml = []
+        for header, values, unit in columns:
+            if not unit:
+                raise ValueError(f'spec-table column {header!r} needs a unit '
+                                 '(deserializer requires scale(matrix, unit))')
+            ref = self.next_ref
+            self.next_ref += 1
+            m = matrix(len(values), 1, [real(v) for v in values])
+            rhs = f'<ml:apply><ml:scale />{m}{uid(unit)}</ml:apply>'
+            # header: pre-built <ml:id> markup (subscripts) or plain text -> VARIABLE label
+            if header.lstrip().startswith('<'):
+                hid = header
+            else:
+                hid = (f'<ml:id labels="VARIABLE" xml:space="preserve">'
+                       f'{_esc(header)}</ml:id>')
+            col_xml.append(
+                f'<math resultRef="{ref}"><ml:define>{hid}{rhs}</ml:define></math>')
+        w = 44 + len(columns) * col_w
+        h = 22 + rows * row_h
+        t = self.top
+        self.top += h + gap
+        self.regions.append(
+            f'<region region-id="{self.next_id}" actualWidth="{w}" actualHeight="{h}" '
+            f'show-border="true" top="{t}" left="{left}">'
+            f'<spec-table>' + ''.join(col_xml) + '</spec-table></region>')
+        self.next_id += 1
+        return self.next_id - 1
+
+    def add_image(self, png_path, width=560):
+        data = open(png_path, 'rb').read()
+        iw, ih = struct.unpack('>II', data[16:24])
+        h = width * ih / iw
+        i = rid()
+        self.rels.append(f'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/mathcad/media/Image1.png" Id="{i}" />')
+        t = self.top
+        self.top += h + 3.66
+        self.regions.append(f'<region region-id="{self.next_id}" height="{h}" width="{width}" actualWidth="{width}" actualHeight="{h}" top="{t}" left="0"><picture><png item-idref="{i}" display-width="{width}" display-height="{h}" /></picture></region>')
+        self.next_id += 1
+        self.image = data
+        return self.next_id - 1
+
+    def worksheet(self, root_prefix):
+        return root_prefix + ''.join(self.regions) + '</regions></worksheet>'
+
+    def rels_xml(self):
+        return ('<?xml version="1.0" encoding="utf-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                + ''.join(self.rels) + '</Relationships>')
+
+    def result_xml(self, prefix_entries=''):
+        entries = prefix_entries + ''.join(
+            f'<resultData result-id="{i}" calculation-status="Synchronized" />'
+            for i in range(self.next_ref))
+        return ('<?xml version="1.0" encoding="utf-8"?><resultsList xmlns:ml="http://schemas.mathsoft.com/math50" '
+                'xmlns:u="http://schemas.mathsoft.com/units10" xmlns="http://schemas.mathsoft.com/result10">'
+                + entries + '</resultsList>')
