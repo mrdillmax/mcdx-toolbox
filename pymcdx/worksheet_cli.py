@@ -1923,12 +1923,6 @@ def cmd_build(args) -> None:
     print(report.to_json())
 
 
-def cmd_mcp(_args) -> None:
-    from pymcdx.worksheet_mcp import main
-
-    main()
-
-
 def make_parser():
     parser = argparse.ArgumentParser(
         prog="pymcdx",
@@ -2087,9 +2081,6 @@ def make_parser():
         "--force", action="store_true", help="Overwrite an existing YAML file or extracted image"
     )
 
-    # --- mcp ---
-    subparsers.add_parser("mcp", help="Run the worksheet MCP server over stdio")
-
     return parser, subparsers
 
 
@@ -2124,8 +2115,6 @@ def run_cli(parser, args):
         cmd_figure(args)
     elif args.command == "import-yaml":
         cmd_import_yaml(args)
-    elif args.command == "mcp":
-        cmd_mcp(args)
 
 
 def configure_output() -> None:

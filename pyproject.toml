@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 license = "MIT AND OFL-1.1"
 license-files = ["LICENSE", "pymcdx/data/fonts/OFL-1.1.txt"]
 authors = [{name = "Scott Hodge"}]
-keywords = ["mathcad", "mathcad-prime", "mcdx", "engineering", "worksheets", "mcp", "claude"]
+keywords = ["mathcad", "mathcad-prime", "mcdx", "engineering", "worksheets"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Science/Research",
@@ -21,7 +21,7 @@ classifiers = [
   "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-  "lxml>=4.9", "mcp>=1.28.1,<2", "pillow>=11", "pydantic>=2",
+  "lxml>=4.9", "pillow>=11", "pydantic>=2",
   "pypdfium2>=4.30", "pyyaml>=6",
 ]
 
