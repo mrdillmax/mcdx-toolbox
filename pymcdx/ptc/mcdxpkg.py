@@ -204,6 +204,21 @@ class Pkg:
         self.next_ref = 0
         self.top = 18.89763779527559
 
+    def _guard(self, h, page_h=971.5, off=18.89763779527559):
+        """Keep a whole block on one page.
+
+        Prak№14 / REM_KP place each text region at a page top so regions never
+        cross a page boundary; when one of OUR regions crosses it, Prime splits
+        the rendered box and the PDF export shows a clipped sliver of the
+        formula at the top of the next page. So: if [top, top+h] would cross
+        the bottom of the current page, move the whole block to the next page.
+        """
+        k = int((self.top - off) // page_h)
+        bottom = off + (k + 1) * page_h
+        if self.top + h > bottom - 0.5:
+            self.top = bottom
+        return self.top
+
     def add_text(self, paras, width=680, height=None, left=0, indent=None):
         # paras: list of XAML paragraph strings; estimate height from visible text
         hs = []
@@ -215,6 +230,7 @@ class Pkg:
             indent_here = mti and mti.group(1) != '0'
             hs.append(para_h(size, txt, indent_here))
         h = height if height is not None else sum(hs) + 10
+        self._guard(h)
         i = rid()
         fd = f'FlowDocument{len(self.xaml)}.XamlPackage'
         self.xaml[fd] = xaml_document(paras)
@@ -233,12 +249,17 @@ class Pkg:
         """
         i = rid()
         fd = f'FlowDocument{len(self.xaml)}.XamlPackage'
-        self.xaml[fd] = xaml_document([para('Left', '18.6666666666667', False, ' ', sup=False)])
+        # sup=True: the superscript-space run makes the paragraph line box tall
+        # enough (~32 units) to contain the nested math region (height-14);
+        # without it the math overflows the parent box and page-boundary splits
+        # leave slivers in the PDF export.
+        self.xaml[fd] = xaml_document([para('Left', '18.6666666666667', False, ' ', sup=True)])
         self.rels.append(f'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/flowDocument" Target="/mathcad/xaml/{fd}" Id="{i}" />')
         ref = self.next_ref
         self.next_ref += 1
         math = math_xml.replace('{RR}', str(ref))
         math = re.sub(r'<resultFormat>.*?</resultFormat>', '', math, flags=re.S)
+        self._guard(height)
         t = self.top
         self.top += height + 12
         self.regions.append(
@@ -347,6 +368,7 @@ class Pkg:
         self.xaml[fd] = xaml_document([table])
         self.rels.append(f'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/flowDocument" Target="/mathcad/xaml/{fd}" Id="{i}" />')
         h = len(rows) * row_h + 10
+        self._guard(h)
         t = self.top
         self.top += h + gap
         self.regions.append(
@@ -375,6 +397,7 @@ class Pkg:
                     f'</ml:eval>{rf}')
         h = rows * cell_h + 12
         w = cols * 95 + 60
+        self._guard(h)
         t = self.top
         self.top += h + gap
         self.regions.append(
@@ -412,6 +435,7 @@ class Pkg:
                 f'<math resultRef="{ref}"><ml:define>{hid}{rhs}</ml:define></math>')
         w = 44 + len(columns) * col_w
         h = 22 + rows * row_h
+        self._guard(h)
         t = self.top
         self.top += h + gap
         self.regions.append(
@@ -427,6 +451,7 @@ class Pkg:
         h = width * ih / iw
         i = rid()
         self.rels.append(f'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/mathcad/media/Image1.png" Id="{i}" />')
+        self._guard(h)
         t = self.top
         self.top += h + 3.66
         self.regions.append(f'<region region-id="{self.next_id}" height="{h}" width="{width}" actualWidth="{width}" actualHeight="{h}" top="{t}" left="0"><picture><png item-idref="{i}" display-width="{width}" display-height="{h}" /></picture></region>')
