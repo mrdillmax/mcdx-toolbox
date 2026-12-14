@@ -195,6 +195,14 @@ def para_h(size, text, indent=False):
     return max(1, m.ceil(len(text) / cpl)) * line
 
 
+def auto_h(math_xml, base=44.0):
+    """Rendered height of a formula region: fraction stacks and inline
+    matrices are taller than the single-line box; under-declaring makes Prime
+    expand past the region box and overlap the next region."""
+    return max(base, base + 16.0 * math_xml.count('<ml:div')
+               + 24.0 * math_xml.count('<ml:matrix'))
+
+
 class Pkg:
     def __init__(self):
         self.regions = []
@@ -247,12 +255,18 @@ class Pkg:
         Schema: <region><text><FlowDocument/><regions><region>math</region></regions></text></region>
         Nested math regions in REM_KP have NO resultFormat (1134/1175) — strip it.
         """
-        self._guard(height)
+        h = auto_h(math_xml, height)
+        self._guard(h)
         t = self.top
-        self.top = t + height + 12
+        self.top = t + h + 12
         return self._emit_formula(math_xml, t, left, width, height)
 
-    def _emit_formula(self, math_xml, t, left, width=600, height=44):
+    def _emit_formula(self, math_xml, t, left, width=600, height=44, caret=0):
+        # auto-height: fraction stacks (<ml:div>) and inline matrices render
+        # taller than the 44-unit single-line box; under-declaring makes Prime
+        # expand past the region box and overlap the next region ("everything
+        # slid" in the v5 PDF). Calibrate: +16u per div, +24u per matrix.
+        h = auto_h(math_xml, height)
         i = rid()
         fd = f'FlowDocument{len(self.xaml)}.XamlPackage'
         # sup=True: the superscript-space run makes the paragraph line box tall
@@ -266,14 +280,56 @@ class Pkg:
         math = math_xml.replace('{RR}', str(ref))
         math = re.sub(r'<resultFormat>.*?</resultFormat>', '', math, flags=re.S)
         self.regions.append(
-            f'<region region-id="{self.next_id}" width="{width}" actualWidth="{width}" actualHeight="{height}" top="{t}" left="{left}">'
+            f'<region region-id="{self.next_id}" width="{width}" actualWidth="{width}" actualHeight="{h}" top="{t}" left="{left}">'
             f'<text item-idref="{i}">'
             f'<FlowDocument FontFamily="Times New Roman" FontStyle="Normal" FontWeight="Normal" FontSize="18.6666666666667" Foreground="#FF000000" Background="#00FFFFFF" TextAlignment="Left" xml:lang="uk-ua" Typography.Variants="Normal" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" />'
-            f'<regions><region region-id="{self.next_id + 1}" actualWidth="{width - 40}" actualHeight="{height - 14}" text-caret-position="0">'
+            f'<regions><region region-id="{self.next_id + 1}" actualWidth="{width - 40}" actualHeight="{h - 14}" text-caret-position="{caret}">'
             f'{math}</region></regions>'
             f'</text></region>')
         self.next_id += 2
         return self.next_id - 2
+
+    def add_caret_block(self, paras, items, height=None, width=680):
+        """One flowing text region with several nested formulas at caret offsets.
+
+        paras: XAML paragraph strings (the region's visible text); items:
+        list of (math_xml, caret) — caret = character offset in the region's
+        serialized text where the formula anchors. This is the Prak№14/REM_KP
+        mechanism for inline formulas ("Складемо матрицю: <formula>" on one
+        flowing line); used for calibration until the caret semantics is
+        confirmed against a real Prime export.
+        """
+        hs = []
+        for p in paras:
+            txt = re.sub(r'<[^>]+>', '', p)
+            mfs = re.search(r'FontSize="([0-9.]+)"', p)
+            size = float(mfs.group(1)) if mfs else 18.6666666666667
+            hs.append(para_h(size, txt))
+        h = height if height is not None else int(sum(hs) * 1.12) + 20
+        self._guard(h)
+        t = self.top
+        i = rid()
+        fd = f'FlowDocument{len(self.xaml)}.XamlPackage'
+        self.xaml[fd] = xaml_document(paras)
+        self.rels.append(f'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/flowDocument" Target="/mathcad/xaml/{fd}" Id="{i}" />')
+        parent_id = self.next_id
+        nests = ''
+        for k, (math_xml, caret) in enumerate(items):
+            ref = self.next_ref
+            self.next_ref += 1
+            math = math_xml.replace('{RR}', str(ref))
+            math = re.sub(r'<resultFormat>.*?</resultFormat>', '', math, flags=re.S)
+            nests += (f'<region region-id="{parent_id + 1 + k}" actualWidth="{width - 40}" '
+                      f'actualHeight="{h - 14}" text-caret-position="{caret}">{math}</region>')
+        self.regions.append(
+            f'<region region-id="{parent_id}" width="{width}" actualWidth="{width}" actualHeight="{h}" top="{t}" left="0">'
+            f'<text item-idref="{i}">'
+            f'<FlowDocument FontFamily="Times New Roman" FontStyle="Normal" FontWeight="Normal" FontSize="18.6666666666667" Foreground="#FF000000" Background="#00FFFFFF" TextAlignment="Left" xml:lang="uk-ua" Typography.Variants="Normal" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" />'
+            f'<regions>{nests}</regions>'
+            f'</text></region>')
+        self.next_id = parent_id + 1 + len(items)
+        self.top = t + h + 3.66
+        return parent_id
 
     def add_formula_row(self, math_list, ncol=3, height=44):
         """Several formula regions side by side (Prak№14 grids), chunked.
@@ -287,17 +343,19 @@ class Pkg:
         cw = 680.0 / ncol
         for start in range(0, len(math_list), ncol):
             group = math_list[start:start + ncol]
-            self._guard(height)
+            rh = max([height] + [auto_h(m, height) for m in group])
+            self._guard(rh)
             t = self.top
             for j, math_xml in enumerate(group):
                 self._emit_formula(math_xml, t, j * cw,
-                                   width=int(cw) - 10, height=height)
-            self.top = t + height + 12
+                                   width=int(cw) - 10, height=rh)
+            self.top = t + rh + 12
         return len(math_list)
 
     def page_break(self, offset=18.89763779527559, page_h=971.5):
-        """Move the layout cursor to the top of the next page (+offset margin)."""
-        self.top = page_h + offset
+        """Move the layout cursor to the top of the NEXT page (relative)."""
+        k = int((self.top - offset) // page_h)
+        self.top = offset + (k + 1) * page_h
 
     def add_flow(self, paras):
         """Emit a mixed prose+table paragraph list.
