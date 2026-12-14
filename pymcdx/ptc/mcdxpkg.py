@@ -229,7 +229,7 @@ class Pkg:
             mti = re.search(r'TextIndent="([0-9.]+)"', p)
             indent_here = mti and mti.group(1) != '0'
             hs.append(para_h(size, txt, indent_here))
-        h = height if height is not None else sum(hs) + 10
+        h = height if height is not None else int((sum(hs) + 10) * 1.12) + 2
         self._guard(h)
         i = rid()
         fd = f'FlowDocument{len(self.xaml)}.XamlPackage'
@@ -247,6 +247,12 @@ class Pkg:
         Schema: <region><text><FlowDocument/><regions><region>math</region></regions></text></region>
         Nested math regions in REM_KP have NO resultFormat (1134/1175) — strip it.
         """
+        self._guard(height)
+        t = self.top
+        self.top = t + height + 12
+        return self._emit_formula(math_xml, t, left, width, height)
+
+    def _emit_formula(self, math_xml, t, left, width=600, height=44):
         i = rid()
         fd = f'FlowDocument{len(self.xaml)}.XamlPackage'
         # sup=True: the superscript-space run makes the paragraph line box tall
@@ -259,9 +265,6 @@ class Pkg:
         self.next_ref += 1
         math = math_xml.replace('{RR}', str(ref))
         math = re.sub(r'<resultFormat>.*?</resultFormat>', '', math, flags=re.S)
-        self._guard(height)
-        t = self.top
-        self.top += height + 12
         self.regions.append(
             f'<region region-id="{self.next_id}" width="{width}" actualWidth="{width}" actualHeight="{height}" top="{t}" left="{left}">'
             f'<text item-idref="{i}">'
@@ -271,6 +274,26 @@ class Pkg:
             f'</text></region>')
         self.next_id += 2
         return self.next_id - 2
+
+    def add_formula_row(self, math_list, ncol=3, height=44):
+        """Several formula regions side by side (Prak№14 grids), chunked.
+
+        The practices/SAM put short input definitions in 2-3 column grids
+        ("R₀,₁:=5 Ом | R₀,₇:=9 Ом | R₁,₂:=12 Ом"); one definition per line
+        stretches the document and reads poorly. math_list is chunked into
+        rows of ncol; each column is its own formula-line region sharing the
+        row's top; the cursor advances once per row.
+        """
+        cw = 680.0 / ncol
+        for start in range(0, len(math_list), ncol):
+            group = math_list[start:start + ncol]
+            self._guard(height)
+            t = self.top
+            for j, math_xml in enumerate(group):
+                self._emit_formula(math_xml, t, j * cw,
+                                   width=int(cw) - 10, height=height)
+            self.top = t + height + 12
+        return len(math_list)
 
     def page_break(self, offset=18.89763779527559, page_h=971.5):
         """Move the layout cursor to the top of the next page (+offset margin)."""
