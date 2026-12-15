@@ -221,9 +221,11 @@ def rid():
 
 def para_h(size, text, indent=False, sup=True):
     size = float(size)
-    # each visual line carries a sup@24 space (REM_KP shape); the sup box,
-    # not the text size, sets the line box -> the 1.5 rhythm.
-    line = (max(size, 24.0) * 4.0 / 3.0 + 3.0) if sup else (size * 4.0 / 3.0 + 3.0)
+    # Rendered line pitch at the 1.5 rhythm is 1.5 × font size (the sup@24
+    # tail produces that rhythm visually; the line box itself stays 1.5×,
+    # measured against the 2026-12-15 flow export). Over-declaring the box
+    # shows up as voids between blocks.
+    line = size * 4.0 / 3.0 + 3.0
     if not text:
         return line
     cpl = max(20.0, 640.0 / (size * 0.5))
@@ -310,7 +312,7 @@ class Pkg:
             nonlocal chunk_p, chunk_i, cum, hs, top
             if not chunk_p:
                 return
-            h = int(sum(hs) * 1.12) + 20
+            h = int(sum(hs)) + 8   # natural height + small margin
             t = placed(top, h)
             self.add_caret_block(chunk_p, chunk_i, height=h)
             top = t + h + gap
@@ -333,10 +335,10 @@ class Pkg:
                               auto_h(payload))
                 delta = 2
                 item = payload
-            h_new = int((sum(hs) + contrib) * 1.12) + 20
+            h_new = int(sum(hs) + contrib) + 8
             if chunk_p and h_new > cap(top):
                 emit()
-                h_new = int(contrib * 1.12) + 20
+                h_new = int(contrib) + 8
                 hs = []
                 cum = 0
             hs.append(contrib)
@@ -431,7 +433,7 @@ class Pkg:
             mfs = re.search(r'FontSize="([0-9.]+)"', p)
             size = float(mfs.group(1)) if mfs else 18.6666666666667
             hs.append(para_h(size, txt, sup='SuperscriptRun' in p))
-        h = height if height is not None else int(sum(hs) * 1.12) + 20
+        h = height if height is not None else int(sum(hs)) + 8
         self._guard(h)
         t = self.top
         i = rid()
