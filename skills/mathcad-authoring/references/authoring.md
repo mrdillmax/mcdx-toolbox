@@ -1,5 +1,10 @@
 # Semantic worksheet authoring
 
+> **Branch check:** this YAML path builds generic sheets. For the user's
+> ДСТУ-style deliverables (title page, tables, 1.5 line spacing, draft unit
+> aliases) use the fork's `Pkg` builder instead —
+> [Toolchain](toolchain.md), worked example `Захист/agent/build/build2.py`.
+
 YAML is data, not executable Python; expressions
 are parsed into the supported Mathcad syntax, not executed by a Python interpreter.
 

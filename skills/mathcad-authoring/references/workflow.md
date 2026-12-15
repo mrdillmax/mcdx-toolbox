@@ -1,5 +1,14 @@
 # Worksheet workflow and host setup
 
+## This fork on the Linux build host
+
+The build host has no Prime and no installed plugin: run the CLI with the venv
+interpreter and the fork on `PYTHONPATH`, per
+[Toolchain §Host and invocation](toolchain.md#host-and-invocation).
+`render`/`render-diff` need Windows + Prime; on Linux the visual loop is the
+user's PDF export plus `pdftoppm` (toolchain §Visual loop). Everything else
+below applies unchanged.
+
 ## Choose the execution host
 
 The package, import name and CLI are `mcdx-toolbox`, `pymcdx` and `pymcdx`

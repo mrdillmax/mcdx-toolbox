@@ -1,5 +1,10 @@
 # Prime render visual checks
 
+> **On the Linux build host** Prime is absent: substitute the loop from
+> [Toolchain §Validation loop](toolchain.md#validation-loop--done-means-all-five-pass)
+> step 5 — user PDF export, `pdftoppm -png`, page-by-page view. Everything
+> below applies on a Windows host with Prime.
+
 ## Inspect the real output before accepting presentation
 
 After generating or editing a worksheet, or changing code/templates that shape
