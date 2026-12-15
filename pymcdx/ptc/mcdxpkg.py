@@ -151,26 +151,49 @@ SUPERSPACE = ('<Ptc.Controls.Text:SuperscriptRun style="Normal" FontSize="24" '
               'assembly=Ptc.Controls.Core"> </Ptc.Controls.Text:SuperscriptRun>')
 
 
+def _line_break(text, size):
+    """Split text into visual lines the way the render wraps it (same cpl
+    estimate as para_h), so each emitted Run is one visual line."""
+    size = float(size)
+    cpl = max(20.0, 640.0 / (size * 0.5))
+    if not text:
+        return ['']
+    lines = []
+    while len(text) > cpl:
+        cut = text.rfind(' ', 0, int(cpl))
+        cut = cut + 1 if cut > 0 else int(cpl)
+        lines.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    lines.append(text)
+    return [ln for ln in lines if ln != ''] or ['']
+
+
 def para(align, size, bold, text, indent=False, sup=True, margin=None, ti=None):
     """REM_KP-exact paragraph shape.
 
-    REM_KP body paragraphs are bare: <Paragraph TextAlignment="Justify"
-    TextIndent="44"><Run ...>text</Run>SUP</Paragraph>. Our v6 PDF export
-    rendered prose flush-left despite TextIndent="44" being present; the
-    surplus Paragraph attrs (FontSize, NumberSubstitution, Margin="0,0,0,0")
-    are the suspects, so they are gone. Run carries FontSize only when it
-    differs from the FlowDocument default (18.667 px = 14 pt), like REM_KP.
-    Margin is emitted only when a caller sets it (title author block).
+    REM_KP body paragraphs split each visual line into its own Run followed
+    by a SuperscriptRun@24 space; that sup box IS the 1.5 rhythm (a sup only
+    at the paragraph end stretches just the last line). Bold headings carry
+    a single Run and no sup. Paragraph attrs mirror the body style
+    (Justify + TextIndent=44) because Prime renders explicit paragraph attrs
+    over the textStyles dictionary. Run carries FontSize only when it
+    differs from the FlowDocument default (18.667 px = 14 pt). Margin is
+    emitted only when a caller sets it (title author block).
     """
     t_i = ti if ti is not None else ('44' if indent else '0')
     b = ' FontWeight="Bold"' if bold else ''
     fs = '' if size == '18.6666666666667' else f' FontSize="{size}"'
     mg = f' Margin="{margin}"' if margin else ''
-    t = escape(text)
-    s = SUPERSPACE if sup else ''
-    return (f'<Paragraph TextAlignment="{align}"{mg} TextIndent="{t_i}">'
+    if sup:
+        runs = ''.join(
             f'<Run style="Normal"{fs}{b} TextDecorations="" '
-            f'Background="#00FFFFFF">{t}</Run>{s}</Paragraph>')
+            f'Background="#00FFFFFF">{escape(ln)}</Run>{SUPERSPACE}'
+            for ln in _line_break(text, size))
+    else:
+        runs = (f'<Run style="Normal"{fs}{b} TextDecorations="" '
+                f'Background="#00FFFFFF">{escape(text)}</Run>')
+    return (f'<Paragraph TextAlignment="{align}"{mg} TextIndent="{t_i}">'
+            f'{runs}</Paragraph>')
 
 
 def xaml_document(paras):
@@ -196,9 +219,11 @@ def rid():
     return 'R' + uuid.uuid4().hex[:16]
 
 
-def para_h(size, text, indent=False):
+def para_h(size, text, indent=False, sup=True):
     size = float(size)
-    line = size * 4.0 / 3.0 + 3.0
+    # each visual line carries a sup@24 space (REM_KP shape); the sup box,
+    # not the text size, sets the line box -> the 1.5 rhythm.
+    line = (max(size, 24.0) * 4.0 / 3.0 + 3.0) if sup else (size * 4.0 / 3.0 + 3.0)
     if not text:
         return line
     cpl = max(20.0, 640.0 / (size * 0.5))
@@ -246,7 +271,7 @@ class Pkg:
             size = float(mfs.group(1)) if mfs else 18.6666666666667
             mti = re.search(r'TextIndent="([0-9.]+)"', p)
             indent_here = mti and mti.group(1) != '0'
-            hs.append(para_h(size, txt, indent_here))
+            hs.append(para_h(size, txt, indent_here, sup='SuperscriptRun' in p))
         h = height if height is not None else int((sum(hs) + 10) * 1.12) + 2
         self._guard(h)
         i = rid()
@@ -284,8 +309,9 @@ class Pkg:
         # sup=True: the superscript-space run makes the paragraph line box tall
         # enough (~32 units) to contain the nested math region (height-14);
         # without it the math overflows the parent box and page-boundary splits
-        # leave slivers in the PDF export.
-        self.xaml[fd] = xaml_document([para('Left', '18.6666666666667', False, ' ', sup=True)])
+        # leave slivers in the PDF export. Body-style attrs (Justify + ti=44):
+        # a formula-only paragraph with Left/ti=0 renders unstyled in Prime.
+        self.xaml[fd] = xaml_document([para('Justify', '18.6666666666667', False, ' ', sup=True, indent=True)])
         self.rels.append(f'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/flowDocument" Target="/mathcad/xaml/{fd}" Id="{i}" />')
         ref = self.next_ref
         self.next_ref += 1
@@ -316,7 +342,7 @@ class Pkg:
             txt = re.sub(r'<[^>]+>', '', p)
             mfs = re.search(r'FontSize="([0-9.]+)"', p)
             size = float(mfs.group(1)) if mfs else 18.6666666666667
-            hs.append(para_h(size, txt))
+            hs.append(para_h(size, txt, sup='SuperscriptRun' in p))
         h = height if height is not None else int(sum(hs) * 1.12) + 20
         self._guard(h)
         t = self.top
