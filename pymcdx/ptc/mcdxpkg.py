@@ -454,7 +454,7 @@ class Pkg:
             f'<region region-id="{parent_id}" width="{width}" actualWidth="{width}" actualHeight="{h}" top="{t}" left="0">'
             f'<text item-idref="{i}">'
             f'<FlowDocument FontFamily="Times New Roman" FontStyle="Normal" FontWeight="Normal" FontSize="18.6666666666667" Foreground="#FF000000" Background="#00FFFFFF" TextAlignment="Left" xml:lang="uk-ua" Typography.Variants="Normal" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" />'
-            f'<regions>{nests}</regions>'
+            f'{f"<regions>{nests}</regions>" if nests else ""}'
             f'</text></region>')
         self.next_id = parent_id + 1 + len(items)
         self.top = t + h + 3.66
