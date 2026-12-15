@@ -559,10 +559,21 @@ class Pkg:
         return ('<?xml version="1.0" encoding="utf-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
                 + ''.join(self.rels) + '</Relationships>')
 
-    def result_xml(self, prefix_entries=''):
+    def result_xml(self, prefix_entries='', first_ref=0):
+        # NOTES.md invariant 5 (T2 probe, Prime 12): an eval region with NO
+        # result.xml entry recomputes on load and renders its value; an empty
+        # "Synchronized" entry renders '?'. So eval refs are omitted here,
+        # define refs keep the empty entry (they resolve from the definition).
+        # first_ref: refs below it belong to the skeleton prefix whose entries
+        # the caller already supplies via prefix_entries (never re-emitted).
+        ws = ''.join(self.regions)
+        evals = {int(m.group(1))
+                 for m in re.finditer(r'<math resultRef="(\d+)">(.*?)</math>',
+                                      ws, re.S)
+                 if '<ml:eval' in m.group(2)}
         entries = prefix_entries + ''.join(
             f'<resultData result-id="{i}" calculation-status="Synchronized" />'
-            for i in range(self.next_ref))
+            for i in range(first_ref, self.next_ref) if i not in evals)
         return ('<?xml version="1.0" encoding="utf-8"?><resultsList xmlns:ml="http://schemas.mathsoft.com/math50" '
                 'xmlns:u="http://schemas.mathsoft.com/units10" xmlns="http://schemas.mathsoft.com/result10">'
                 + entries + '</resultsList>')
