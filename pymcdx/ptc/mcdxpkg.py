@@ -246,6 +246,7 @@ class Pkg:
         self.next_id = 0
         self.next_ref = 0
         self.top = 18.89763779527559
+        self._flowbuf = []   # ('p', para_xml) / ('f', math_xml) pending merge
 
     def _guard(self, h, page_h=971.5, off=18.89763779527559):
         """Keep a whole block on one page.
@@ -262,8 +263,102 @@ class Pkg:
             self.top = bottom
         return self.top
 
+    @staticmethod
+    def _plain_len(para_xml):
+        """Rendered character count of a paragraph's plain Runs.
+
+        Caret offsets in nested regions count plain Run text across all
+        paragraphs of the parent (no separators; superscript spaces are NOT
+        counted — REM_KP corpus, region 53/74 caret audit 2026-12-15).
+        """
+        import html as _html
+        runs = re.findall(r'<Run[^>]*>(.*?)</Run>', para_xml, re.S)
+        return sum(len(_html.unescape(r)) for r in runs)
+
+    def flush_flow(self):
+        """Emit the buffered prose+formula entries as flowing regions.
+
+        Consecutive add_text / add_formula_line calls accumulate here; a
+        table, an explicit-height add_text (title page) or flush_flow()
+        closes the block. Entries pack greedily into page-sized chunks —
+        one chunk = one text region, so a region never crosses a page band
+        (NOTES §2) and the document reads as whole blocks per page (user,
+        2026-12-15). Formula entries become their own paragraph of spaces
+        with the nested math anchored at its caret (REM_KP shape).
+        """
+        entries = self._flowbuf
+        self._flowbuf = []
+        if not entries:
+            return
+        page_h, off, gap = 971.5, 18.89763779527559, 3.66
+
+        def placed(t, h):
+            k = int((t - off) // page_h)
+            bottom = off + (k + 1) * page_h
+            return bottom if t + h > bottom - 0.5 else t
+
+        def cap(t):
+            """Units left in the band containing t."""
+            k = int((t - off) // page_h)
+            return off + (k + 1) * page_h - t
+
+        chunk_p, chunk_i = [], []
+        cum, hs = 0, []
+        top = self.top
+
+        def emit():
+            nonlocal chunk_p, chunk_i, cum, hs, top
+            if not chunk_p:
+                return
+            h = int(sum(hs) * 1.12) + 20
+            t = placed(top, h)
+            self.add_caret_block(chunk_p, chunk_i, height=h)
+            top = t + h + gap
+            chunk_p, chunk_i, cum, hs = [], [], 0, []
+
+        for kind, payload in entries:
+            if kind == 'p':
+                paras = [payload]
+                txt = re.sub(r'<[^>]+>', '', payload)
+                mfs = re.search(r'FontSize="([0-9.]+)"', payload)
+                size = mfs.group(1) if mfs else '18.6666666666667'
+                contrib = para_h(size, txt, sup='SuperscriptRun' in payload)
+                delta = self._plain_len(payload)
+                item = None
+            else:
+                spacer = para('Justify', '18.6666666666667', False, '  ',
+                              indent=True)
+                paras = [spacer]
+                contrib = max(para_h('18.6666666666667', '  ', sup=True),
+                              auto_h(payload))
+                delta = 2
+                item = payload
+            h_new = int((sum(hs) + contrib) * 1.12) + 20
+            if chunk_p and h_new > cap(top):
+                emit()
+                h_new = int(contrib * 1.12) + 20
+                hs = []
+                cum = 0
+            hs.append(contrib)
+            chunk_p.extend(paras)
+            if item is not None:
+                chunk_i.append((item, cum + 1))
+            cum += delta
+        emit()
+
     def add_text(self, paras, width=680, height=None, left=0, indent=None):
-        # paras: list of XAML paragraph strings; estimate height from visible text
+        # An explicit height marks a standalone block (title page): flush
+        # any pending flow first, then emit directly. Otherwise the
+        # paragraphs join the flowing block.
+        if height is not None:
+            self.flush_flow()
+            return self._emit_text(paras, width, height, left)
+        for p in paras:
+            self._flowbuf.append(('p', p))
+        return self.next_id
+
+    def _emit_text(self, paras, width, height, left):
+        # estimate height from visible text
         hs = []
         for p in paras:
             txt = re.sub(r'<[^>]+>', '', p)
@@ -285,18 +380,11 @@ class Pkg:
         return self.next_id - 1
 
     def add_formula_line(self, math_xml, width=600, height=44, left=0):
-        """Text region with nested math region at caret 0 (like REM_KP).
-
-        Schema: <region><text><FlowDocument/><regions><region>math</region></regions></text></region>
-        Nested math regions in REM_KP have NO resultFormat (1134/1175) — strip it.
-        """
-        h = auto_h(math_xml, height)
-        self._guard(h)
-        t = self.top
-        # tight rhythm: gap 6 (was 12) so formula lines sit closer to the
-        # 1.5 text rhythm instead of floating as isolated islands (v6 PDF).
-        self.top = t + h + 6
-        return self._emit_formula(math_xml, t, left, width, height)
+        """Join the flowing block: the formula becomes one paragraph of the
+        pending text region, anchored at its caret (REM_KP shape). Call
+        flush_flow() (or a table) to emit; returns nothing meaningful."""
+        self._flowbuf.append(('f', math_xml))
+        return self.next_id
 
     def _emit_formula(self, math_xml, t, left, width=600, height=44, caret=0):
         # auto-height: fraction stacks (<ml:div>) and inline matrices render
@@ -357,8 +445,11 @@ class Pkg:
             self.next_ref += 1
             math = math_xml.replace('{RR}', str(ref))
             math = re.sub(r'<resultFormat>.*?</resultFormat>', '', math, flags=re.S)
+            # corpus shape (REM_KP region 54): each nested region declares
+            # its OWN small box, not the parent block height.
+            nh = auto_h(math, 29.46)
             nests += (f'<region region-id="{parent_id + 1 + k}" actualWidth="{width - 40}" '
-                      f'actualHeight="{h - 14}" text-caret-position="{caret}">{math}</region>')
+                      f'actualHeight="{nh}" text-caret-position="{caret}">{math}</region>')
         self.regions.append(
             f'<region region-id="{parent_id}" width="{width}" actualWidth="{width}" actualHeight="{h}" top="{t}" left="0">'
             f'<text item-idref="{i}">'
@@ -405,12 +496,6 @@ class Pkg:
         """
         buf, tbuf = [], []
 
-        def flush_prose():
-            nonlocal buf
-            if buf:
-                self.add_text(buf)
-                buf = []
-
         def flush_table():
             nonlocal tbuf
             if not tbuf:
@@ -435,14 +520,18 @@ class Pkg:
             self.add_wptable(cell_rows, col_widths=widths, size=size)
             tbuf = []
 
+        # In content order: prose joins the flowing block; a run of tab rows
+        # closes the flow and emits one table; prose after the table starts a
+        # new flow (old flush-at-end emitted every table before the prose).
         for pstr in paras:
             if '\t' in re.sub(r'<[^>]+>', '', pstr):
+                self.flush_flow()
                 tbuf.append(pstr)
             else:
                 flush_table()
-                buf.append(pstr)
+                self._flowbuf.append(('p', pstr))
         flush_table()
-        flush_prose()
+        self.flush_flow()
 
     def add_wptable(self, rows, col_widths=None, align='Center', row_h=None,
                     gap=16, left=0, margin='24.4,0,0,0',
@@ -455,6 +544,7 @@ class Pkg:
         size: run font size in px (18.667 = 14 pt; 11.33 = 8.5 pt for dense
         tables). row_h: row height in units (estimated from size when None).
         """
+        self.flush_flow()
         ncols = max(len(r) for r in rows)
         if col_widths is None:
             col_widths = [600.0 / ncols] * ncols
@@ -579,6 +669,7 @@ class Pkg:
         return self.next_id - 1
 
     def worksheet(self, root_prefix):
+        self.flush_flow()   # no pending prose/formula may be dropped
         return root_prefix + ''.join(self.regions) + '</regions></worksheet>'
 
     def rels_xml(self):
