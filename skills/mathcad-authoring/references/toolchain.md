@@ -71,7 +71,7 @@ bold, text, indent, sup, margin, ti)`; `xaml_document(paras)`;
 | `add_matrix(rows, cols, cells, name=None, ...)` | standalone matrix/vector region |
 | `add_spectable(columns, ...)` | bordered `<spec-table>` (labs/SAM form), columns = `(header, values, unit)` |
 | `add_image(png_path, width=560)` | picture region |
-| `worksheet(root_prefix)`, `rels_xml()`, `result_xml(prefix)` | package parts |
+| `worksheet(root_prefix)`, `rels_xml()`, `result_xml(prefix, first_ref)` | package parts; `result_xml` gives eval refs NO entry (invariant 5) — `first_ref` skips the refs covered by `prefix` |
 
 Invariants the builder already enforces — do not reimplement them:
 `_guard(h)` pushes any block whose `[top, top+h]` crosses a page bottom to the
@@ -79,10 +79,11 @@ next page top; `auto_h` sizes formula boxes; `para` emits the REM_KP-exact bare
 `<Paragraph>` shape with `TextIndent=44` on Left/Justify and the superscript
 1.5-spacing run on prose (never on empty spacers or bold headings).
 
-Result cache (NOTES.md invariant 5): Prime trusts `Synchronized` entries.
-Ship computed values for eval regions, or omit the entry and set
-`cache-worksheet="false"` in `settings/calculation.xml`. The same applies to
-plot traces (`ml:Trace2dResult`, NOTES.md §19).
+Result cache (NOTES.md invariant 5, resolved by the T2 probe): `result_xml()`
+omits entries for eval refs — a missing entry makes Prime recompute on load —
+and keeps empty `Synchronized` entries for defines. Build scripts also set
+`cache-worksheet="false"` in `settings/calculation.xml`. Plot traces still
+need computed points (`ml:Trace2dResult`, NOTES.md §19).
 
 Draft-area unit aliases (Ом, кВ, МВА, кВАр, в.о., …): copied verbatim from
 `agent/build/skeleton/` (unpacked `Tample/Шаблон.mctx`, region ids 0..43) plus
