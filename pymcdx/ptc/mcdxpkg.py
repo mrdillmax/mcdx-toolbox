@@ -241,7 +241,14 @@ def auto_h(math_xml, base=44.0):
 
 
 class Pkg:
-    def __init__(self):
+    def __init__(self, flow=False):
+        # flow=False (default since 2026-12-16): every add_text/add_formula_line
+        # emits standalone regions. flow=True buffers prose+formulas into
+        # caret-merged regions; the 2026-12-16 Prime export showed Prime's
+        # text-caret-position is not a plain-text offset across paragraphs
+        # (formulas landed inside words, evaluation order scrambled -> '?'),
+        # so the experimental flag is not used for deliverables.
+        self.flow = flow
         self.regions = []
         self.rels = []
         self.xaml = {}
@@ -352,7 +359,7 @@ class Pkg:
         # An explicit height marks a standalone block (title page): flush
         # any pending flow first, then emit directly. Otherwise the
         # paragraphs join the flowing block.
-        if height is not None:
+        if not self.flow or height is not None:
             self.flush_flow()
             return self._emit_text(paras, width, height, left)
         for p in paras:
@@ -382,9 +389,17 @@ class Pkg:
         return self.next_id - 1
 
     def add_formula_line(self, math_xml, width=600, height=44, left=0):
-        """Join the flowing block: the formula becomes one paragraph of the
-        pending text region, anchored at its caret (REM_KP shape). Call
-        flush_flow() (or a table) to emit; returns nothing meaningful."""
+        """One formula line. Default (flow=False): standalone text region
+        with its nested math at caret (like REM_KP); flow=True: buffer it as
+        a paragraph of the pending merged region instead."""
+        if not self.flow:
+            h = auto_h(math_xml, height)
+            self._guard(h)
+            t = self.top
+            # tight rhythm: gap 6 so formula lines sit closer to the 1.5
+            # text rhythm instead of floating as isolated islands.
+            self.top = t + h + 6
+            return self._emit_formula(math_xml, t, left, width, height)
         self._flowbuf.append(('f', math_xml))
         return self.next_id
 
@@ -525,14 +540,28 @@ class Pkg:
         # In content order: prose joins the flowing block; a run of tab rows
         # closes the flow and emits one table; prose after the table starts a
         # new flow (old flush-at-end emitted every table before the prose).
+        pbuf = []
+
+        def flush_prose():
+            if not pbuf:
+                return
+            if self.flow:
+                self._flowbuf.extend(('p', p) for p in pbuf)
+            else:
+                self.add_text(pbuf)
+            pbuf.clear()
+
         for pstr in paras:
             if '\t' in re.sub(r'<[^>]+>', '', pstr):
-                self.flush_flow()
+                flush_prose()
+                if self.flow:
+                    self.flush_flow()
                 tbuf.append(pstr)
             else:
                 flush_table()
-                self._flowbuf.append(('p', pstr))
+                pbuf.append(pstr)
         flush_table()
+        flush_prose()
         self.flush_flow()
 
     def add_wptable(self, rows, col_widths=None, align='Center', row_h=None,

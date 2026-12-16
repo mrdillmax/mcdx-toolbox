@@ -73,6 +73,12 @@ bold, text, indent, sup, margin, ti)`; `xaml_document(paras)`;
 | `add_image(png_path, width=560)` | picture region |
 | `worksheet(root_prefix)`, `rels_xml()`, `result_xml(prefix, first_ref)` | package parts; `result_xml` gives eval refs NO entry (invariant 5) — `first_ref` skips the refs covered by `prefix` |
 
+`Pkg(flow=False)` is the default: every `add_text` / `add_formula_line` emits
+a standalone region. `Pkg(flow=True)` keeps the experimental caret-merged flow
+buffer, but the 2026-12-16 Prime export showed `text-caret-position` is not a
+plain-text offset across paragraphs (formulas landed inside words, evaluation
+order scrambled -> `?`), so deliverables do not use it.
+
 Invariants the builder already enforces — do not reimplement them:
 `_guard(h)` pushes any block whose `[top, top+h]` crosses a page bottom to the
 next page top; `auto_h` sizes formula boxes; `para` emits the REM_KP-exact bare
@@ -98,6 +104,10 @@ Draft-area unit aliases (Ом, кВ, МВА, кВАр, в.о., …): copied verb
 4. `audit FILE`: clean apart from `ml:percent`/`ml:polar`.
 5. Visual: user exports the PDF from Prime → `pdftoppm -png -r 100` → view the
    pages → fix the build source, repeat. Never claim a visual fact not seen.
+
+Steps 2–4 (plus §6 predict→check against an exported PDF) run as one entry
+point: `agent/build/pipeline.py gates FILE` / `check FILE --pdf PDF` /
+`all FILE --pdf PDF` (non-zero exit on any body finding or missed anchor).
 
 ## Known gaps
 
