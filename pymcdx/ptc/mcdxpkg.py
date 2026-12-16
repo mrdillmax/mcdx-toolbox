@@ -240,14 +240,50 @@ def auto_h(math_xml, base=44.0):
                + 24.0 * math_xml.count('<ml:matrix'))
 
 
+TOKEN_RE = re.compile(
+    r'<Run\b[^>]*>(.*?)</Run>'
+    r'|<Ptc\.Controls\.Text:SuperscriptRun\b[^>]*>(.*?)</Ptc\.Controls\.Text:SuperscriptRun>',
+    re.S)
+
+
+def para_tokens(para_xml):
+    """(is_superscript, unescaped_text) for each Run in a Paragraph."""
+    import html as _html
+    out = []
+    for m in TOKEN_RE.finditer(para_xml):
+        sup = m.group(2) is not None
+        raw = m.group(2) if sup else m.group(1)
+        out.append((sup, _html.unescape(raw)))
+    return out
+
+
+def flow_token_starts(paras):
+    """Start coordinates of every Run token for the REM_KP caret rule.
+
+    Verified exact on reference regions 53/74/132/247/275/389/629: each Run
+    occupies len(text) + 2 coordinate units, each Paragraph adds 2 after its
+    Runs, and the region coordinate stream starts at 1. A nested formula
+    region replaces a placeholder Run whose text is a single space; its
+    text-caret-position is that Run's start coordinate.
+    """
+    pos = 1
+    out = []
+    for p in paras:
+        starts = []
+        for _sup, txt in para_tokens(p):
+            starts.append(pos)
+            pos += len(txt) + 2
+        out.append(starts)
+        pos += 2
+    return out
+
+
 class Pkg:
-    def __init__(self, flow=False):
-        # flow=False (default since 2026-12-16): every add_text/add_formula_line
-        # emits standalone regions. flow=True buffers prose+formulas into
-        # caret-merged regions; the 2026-12-16 Prime export showed Prime's
-        # text-caret-position is not a plain-text offset across paragraphs
-        # (formulas landed inside words, evaluation order scrambled -> '?'),
-        # so the experimental flag is not used for deliverables.
+    def __init__(self, flow=True):
+        # flow=True (default): prose and formula lines buffer into one flowing
+        # text region per page block, with nested formulas anchored at caret
+        # offsets (REM_KP layout). flow=False keeps standalone per-line regions
+        # for probes/regression comparisons.
         self.flow = flow
         self.regions = []
         self.rels = []
@@ -285,74 +321,70 @@ class Pkg:
         return sum(len(_html.unescape(r)) for r in runs)
 
     def flush_flow(self):
-        """Emit the buffered prose+formula entries as flowing regions.
+        """Emit buffered prose/formula entries as page-sized flowing regions.
 
-        Consecutive add_text / add_formula_line calls accumulate here; a
-        table, an explicit-height add_text (title page) or flush_flow()
-        closes the block. Entries pack greedily into page-sized chunks —
-        one chunk = one text region, so a region never crosses a page band
-        (NOTES §2) and the document reads as whole blocks per page (user,
-        2026-12-15). Formula entries become their own paragraph of spaces
-        with the nested math anchored at its caret (REM_KP shape).
+        Each entry is (paragraph_xaml, [(math_xml, token_index), ...]); a
+        formula placeholder is a plain Run holding one space. Chunks are
+        packed to fit the current page band; each chunk becomes ONE text
+        region with all its nested math at coordinates from
+        flow_token_starts() (the exact REM_KP rule).
         """
         entries = self._flowbuf
         self._flowbuf = []
         if not entries:
             return
-        page_h, off, gap = 971.5, 18.89763779527559, 3.66
+        page_h, off = 971.5, 18.89763779527559
 
-        def placed(t, h):
-            k = int((t - off) // page_h)
-            bottom = off + (k + 1) * page_h
-            return bottom if t + h > bottom - 0.5 else t
+        def band_bottom(t):
+            return off + (int((t - off) // page_h) + 1) * page_h
 
-        def cap(t):
-            """Units left in the band containing t."""
-            k = int((t - off) // page_h)
-            return off + (k + 1) * page_h - t
+        def entry_height(para_xml, maths):
+            txt = ''.join(v for _s, v in para_tokens(para_xml))
+            mfs = re.search(r'FontSize="([0-9.]+)"', para_xml)
+            size = float(mfs.group(1)) if mfs else 18.6666666667
+            th = para_h(size, txt, sup='SuperscriptRun' in para_xml)
+            mh = max([auto_h(mx, 44.0) for mx, _ti in maths], default=0.0)
+            return max(th, mh)
 
-        chunk_p, chunk_i = [], []
-        cum, hs = 0, []
-        top = self.top
+        chunk, hsum = [], 0.0
+        # keep a bottom safety margin so an estimated height never lands in
+        # validate.py's 941..966 "risks page split" band (Prime may split a
+        # nearly-full text region across pages in the PDF export).
+        SAFE_BOTTOM = 50.0
+
+        def fits(t, used, contrib):
+            return t + used + contrib + 8.0 <= band_bottom(t) - SAFE_BOTTOM
 
         def emit():
-            nonlocal chunk_p, chunk_i, cum, hs, top
-            if not chunk_p:
+            nonlocal chunk, hsum
+            if not chunk:
                 return
-            h = int(sum(hs)) + 8   # natural height + small margin
-            t = placed(top, h)
-            self.add_caret_block(chunk_p, chunk_i, height=h)
-            top = t + h + gap
-            chunk_p, chunk_i, cum, hs = [], [], 0, []
+            h = int(hsum) + 8
+            paras = [e[0] for e in chunk]
+            starts = flow_token_starts(paras)
+            items = []
+            for pi, (_px, maths) in enumerate(chunk):
+                for mx, ti in maths:
+                    items.append((mx, starts[pi][ti]))
+            self.add_caret_block(paras, items, height=h)
+            chunk, hsum = [], 0.0
 
-        for kind, payload in entries:
-            if kind == 'p':
-                paras = [payload]
-                txt = re.sub(r'<[^>]+>', '', payload)
-                mfs = re.search(r'FontSize="([0-9.]+)"', payload)
-                size = mfs.group(1) if mfs else '18.6666666666667'
-                contrib = para_h(size, txt, sup='SuperscriptRun' in payload)
-                delta = self._plain_len(payload)
-                item = None
-            else:
-                spacer = para('Justify', '18.6666666666667', False, '  ',
-                              indent=True)
-                paras = [spacer]
-                contrib = max(para_h('18.6666666666667', '  ', sup=True),
-                              auto_h(payload))
-                delta = 2
-                item = payload
-            h_new = int(sum(hs) + contrib) + 8
-            if chunk_p and h_new > cap(top):
+        for para_xml, maths in entries:
+            contrib = entry_height(para_xml, maths)
+            # If this is the first entry of a new chunk and it does not fit
+            # the remainder of the current page, move the cursor to the next
+            # page BEFORE packing. Otherwise add_caret_block's _guard would
+            # move the first entry alone, leaving an orphan region followed
+            # by the rest of the flow on the same page.
+            if not chunk:
+                if not fits(self.top, 0.0, contrib):
+                    self.top = band_bottom(self.top)
+            elif not fits(self.top, hsum, contrib):
                 emit()
-                h_new = int(contrib) + 8
-                hs = []
-                cum = 0
-            hs.append(contrib)
-            chunk_p.extend(paras)
-            if item is not None:
-                chunk_i.append((item, cum + 1))
-            cum += delta
+                if not fits(self.top, 0.0, contrib):
+                    self.top = band_bottom(self.top)
+            chunk.append((para_xml, maths))
+            hsum += contrib
         emit()
 
     def add_text(self, paras, width=680, height=None, left=0, indent=None):
@@ -363,7 +395,7 @@ class Pkg:
             self.flush_flow()
             return self._emit_text(paras, width, height, left)
         for p in paras:
-            self._flowbuf.append(('p', p))
+            self._flowbuf.append((p, []))
         return self.next_id
 
     def _emit_text(self, paras, width, height, left):
@@ -400,7 +432,9 @@ class Pkg:
             # text rhythm instead of floating as isolated islands.
             self.top = t + h + 6
             return self._emit_formula(math_xml, t, left, width, height)
-        self._flowbuf.append(('f', math_xml))
+        fpara = para('Justify', '18.6666666666667', False, ' ',
+                     sup=True, indent=True)
+        self._flowbuf.append((fpara, [(math_xml, 0)]))
         return self.next_id
 
     def _emit_formula(self, math_xml, t, left, width=600, height=44, caret=0):
@@ -436,11 +470,10 @@ class Pkg:
         """One flowing text region with several nested formulas at caret offsets.
 
         paras: XAML paragraph strings (the region's visible text); items:
-        list of (math_xml, caret) — caret = character offset in the region's
-        serialized text where the formula anchors. This is the Prak№14/REM_KP
-        mechanism for inline formulas ("Складемо матрицю: <formula>" on one
-        flowing line); used for calibration until the caret semantics is
-        confirmed against a real Prime export.
+        list of (math_xml, caret) — caret is the coordinate from
+        flow_token_starts() for the single-space placeholder Run that the
+        nested formula replaces (exact REM_KP rule: each Run occupies
+        len(text)+2 units, each Paragraph adds 2, stream starts at 1).
         """
         hs = []
         for p in paras:
@@ -486,6 +519,20 @@ class Pkg:
         rows of ncol; each column is its own formula-line region sharing the
         row's top; the cursor advances once per row.
         """
+        if self.flow:
+            for start in range(0, len(math_list), ncol):
+                group = math_list[start:start + ncol]
+                parts, maths = [], []
+                for j, mx in enumerate(group):
+                    if j:
+                        parts.append('<Run>\t\t</Run>')
+                    parts.append('<Run> </Run>')
+                    maths.append((mx, 2 * j))
+                parts.append(SUPERSPACE)
+                pxml = ('<Paragraph TextAlignment="Justify" TextIndent="44">'
+                        + ''.join(parts) + '</Paragraph>')
+                self._flowbuf.append((pxml, maths))
+            return len(math_list)
         cw = 680.0 / ncol
         for start in range(0, len(math_list), ncol):
             group = math_list[start:start + ncol]
@@ -545,10 +592,7 @@ class Pkg:
         def flush_prose():
             if not pbuf:
                 return
-            if self.flow:
-                self._flowbuf.extend(('p', p) for p in pbuf)
-            else:
-                self.add_text(pbuf)
+            self.add_text(pbuf)
             pbuf.clear()
 
         for pstr in paras:
