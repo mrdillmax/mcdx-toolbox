@@ -80,9 +80,16 @@ def unitexpr(*a):
 
 
 def matrix(rows, cols, cells):
-    """cells: row-major list of ml element strings, len == rows*cols."""
+    """cells: row-major list of ml element strings, len == rows*cols.
+
+    Mathcad stores matrix literal elements column-major (first `rows` cells
+    fill column 0, as verified against Prime's evaluation of topology
+    matrices: a row-major XML serialization silently transposes/mixes them).
+    Reorder here while keeping the caller-facing row-major contract.
+    """
     assert len(cells) == rows * cols, f'matrix {rows}x{cols} needs {rows*cols} cells'
-    return (f'<ml:matrix rows="{rows}" cols="{cols}">' + ''.join(cells)
+    ordered = [cells[r * cols + c] for c in range(cols) for r in range(rows)]
+    return (f'<ml:matrix rows="{rows}" cols="{cols}">' + ''.join(ordered)
             + '</ml:matrix>')
 
 
@@ -233,11 +240,23 @@ def para_h(size, text, indent=False, sup=True):
 
 
 def auto_h(math_xml, base=44.0):
-    """Rendered height of a formula region: fraction stacks and inline
-    matrices are taller than the single-line box; under-declaring makes Prime
-    expand past the region box and overlap the next region."""
-    return max(base, base + 16.0 * math_xml.count('<ml:div')
-               + 24.0 * math_xml.count('<ml:matrix'))
+    """Rendered height of a formula region: fraction stacks, summation signs
+    and multi-row inline matrices are taller than the single-line box;
+    under-declaring makes Prime expand past the region box and overlap the
+    next region."""
+    h = base + 18.0 * math_xml.count('<ml:div') \
+        + 16.0 * math_xml.count('<ml:summation') \
+        + 8.0 * math_xml.count('<ml:sqrt')
+    import re as _re
+    for m in _re.finditer(r'<ml:matrix rows="(\d+)" cols="(\d+)">', math_xml):
+        rows, cols = int(m.group(1)), int(m.group(2))
+        if rows > 1:
+            h += 30.0 * rows
+        elif cols >= 6:
+            h += 14.0
+        else:
+            h += 10.0
+    return max(base, h)
 
 
 TOKEN_RE = re.compile(
@@ -437,7 +456,7 @@ class Pkg:
         self._flowbuf.append((fpara, [(math_xml, 0)]))
         return self.next_id
 
-    def _emit_formula(self, math_xml, t, left, width=600, height=44, caret=0):
+    def _emit_formula(self, math_xml, t, left, width=600, height=44, caret=1):
         # auto-height: fraction stacks (<ml:div>) and inline matrices render
         # taller than the 44-unit single-line box; under-declaring makes Prime
         # expand past the region box and overlap the next region ("everything
@@ -540,8 +559,11 @@ class Pkg:
             self._guard(rh)
             t = self.top
             for j, math_xml in enumerate(group):
+                # pass the base height, not rh: auto_h adds the fraction /
+                # matrix extra to its base, so passing rh would double-count
+                # and make a tall formula overlap the next row.
                 self._emit_formula(math_xml, t, j * cw,
-                                   width=int(cw) - 10, height=rh)
+                                   width=int(cw) - 10, height=height)
             self.top = t + rh + 6
         return len(math_list)
 
@@ -664,7 +686,8 @@ class Pkg:
         self.next_id += 1
         return self.next_id - 1
 
-    def add_matrix(self, rows, cols, cells, name=None, left=0, cell_h=26, gap=14):
+    def add_matrix(self, rows, cols, cells, name=None, left=0, cell_h=26, gap=14,
+                   width=None):
         """Standalone math region showing an R×C matrix (for calculation tables).
 
         cells: row-major list of ml element strings. name: optional VARIABLE id for
@@ -680,7 +703,7 @@ class Pkg:
             body = (f'<ml:eval>{m}<ml:unitOverride><ml:placeholder /></ml:unitOverride>'
                     f'</ml:eval>{rf}')
         h = rows * cell_h + 12
-        w = cols * 95 + 60
+        w = width if width is not None else min(660, cols * 95 + 60)
         self._guard(h)
         t = self.top
         self.top += h + gap
